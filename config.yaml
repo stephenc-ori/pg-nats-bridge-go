@@ -1,0 +1,56 @@
+# pg-nats-bridge example configuration.
+# Every key can be overridden by a PGNB_* environment variable (env wins),
+# e.g. PGNB_POSTGRES_DSN, PGNB_NATS_URLS (comma-separated), PGNB_LOG_LEVEL.
+# Unknown keys are rejected at startup.
+
+postgres:
+  # Regular DSN; the bridge adds replication=database itself for the
+  # streaming connection and also opens normal connections for checks.
+  dsn: postgres://bridge:secret@postgres:5432/app?sslmode=disable
+  # Logical replication slot. Created on startup if missing (create_slot),
+  # NEVER dropped by the bridge.
+  slot: pg_nats_bridge
+  create_slot: true
+  # The publication MUST already exist; the bridge refuses to create one.
+  # Scope it to specific tables: CREATE PUBLICATION app_events FOR TABLE ...
+  publication: app_events
+
+nats:
+  urls: ["nats://nats:4222"]
+  # Authentication — set at most one mechanism:
+  # username: bridge
+  # password: secret
+  # creds_file: /etc/nats/bridge.creds
+  # nkey_seed_file: /etc/nats/bridge.nk
+  # tls:
+  #   ca_file: /etc/nats/ca.pem
+  #   cert_file: /etc/nats/client.pem
+  #   key_file: /etc/nats/client-key.pem
+
+  # Events are published to {subject_prefix}.{schema}.{table}.
+  subject_prefix: pgcdc
+  # Stream expected to cover "{subject_prefix}.>". Verified at startup by
+  # default; only created if create_stream is true.
+  stream: PGCDC
+  verify_stream: true
+  create_stream: false
+  # Max JetStream publishes in flight before WAL reading pauses.
+  publish_window: 512
+  # Set Nats-Msg-Id for JetStream dedupe of redelivered WAL.
+  msg_id_dedupe: true
+
+# Emit truncate events (key=null).
+emit_truncate: true
+
+# How often to report the acked frontier to PostgreSQL.
+status_interval: 5s
+
+# Grace period on shutdown for draining outstanding JetStream acks.
+shutdown_timeout: 10s
+
+# /healthz, /readyz, /metrics
+http_addr: ":8080"
+
+log:
+  level: info   # debug|info|warn|error
+  format: json  # json|text

@@ -1,0 +1,5 @@
+/pg-nats-bridge
+/bin/
+/dist/
+*.test
+coverage.out
