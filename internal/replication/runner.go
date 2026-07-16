@@ -17,10 +17,10 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgproto3"
 
-	"pg-nats-bridge/internal/config"
-	"pg-nats-bridge/internal/frontier"
-	"pg-nats-bridge/internal/metrics"
-	"pg-nats-bridge/internal/publish"
+	"github.com/stephenc-ori/pg-nats-bridge-go/internal/config"
+	"github.com/stephenc-ori/pg-nats-bridge-go/internal/frontier"
+	"github.com/stephenc-ori/pg-nats-bridge-go/internal/metrics"
+	"github.com/stephenc-ori/pg-nats-bridge-go/internal/publish"
 )
 
 // permanentError aborts the reconnect loop: retrying cannot help (e.g. the

@@ -8,7 +8,7 @@ import (
 
 	"github.com/jackc/pglogrepl"
 
-	"pg-nats-bridge/internal/publish"
+	"github.com/stephenc-ori/pg-nats-bridge-go/internal/publish"
 )
 
 // Fixtures mirror what pglogrepl.Parse produces for a table

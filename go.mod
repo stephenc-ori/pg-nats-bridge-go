@@ -1,4 +1,4 @@
-module pg-nats-bridge
+module github.com/stephenc-ori/pg-nats-bridge-go
 
 go 1.26.5
 

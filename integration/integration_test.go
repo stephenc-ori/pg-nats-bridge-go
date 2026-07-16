@@ -26,8 +26,8 @@ import (
 	"github.com/testcontainers/testcontainers-go"
 	"github.com/testcontainers/testcontainers-go/wait"
 
-	"pg-nats-bridge/internal/bridge"
-	"pg-nats-bridge/internal/config"
+	"github.com/stephenc-ori/pg-nats-bridge-go/internal/bridge"
+	"github.com/stephenc-ori/pg-nats-bridge-go/internal/config"
 )
 
 type env struct {

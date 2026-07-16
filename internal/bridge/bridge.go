@@ -14,11 +14,11 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 
-	"pg-nats-bridge/internal/config"
-	"pg-nats-bridge/internal/frontier"
-	"pg-nats-bridge/internal/metrics"
-	"pg-nats-bridge/internal/publish"
-	"pg-nats-bridge/internal/replication"
+	"github.com/stephenc-ori/pg-nats-bridge-go/internal/config"
+	"github.com/stephenc-ori/pg-nats-bridge-go/internal/frontier"
+	"github.com/stephenc-ori/pg-nats-bridge-go/internal/metrics"
+	"github.com/stephenc-ori/pg-nats-bridge-go/internal/publish"
+	"github.com/stephenc-ori/pg-nats-bridge-go/internal/replication"
 )
 
 // Run starts the bridge and blocks until ctx is canceled or a fatal error

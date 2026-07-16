@@ -9,8 +9,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"pg-nats-bridge/internal/metrics"
-	"pg-nats-bridge/internal/publish"
+	"github.com/stephenc-ori/pg-nats-bridge-go/internal/metrics"
+	"github.com/stephenc-ori/pg-nats-bridge-go/internal/publish"
 )
 
 // Preflight validates the PostgreSQL side before streaming starts, over a

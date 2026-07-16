@@ -6,7 +6,7 @@ import (
 
 	"github.com/jackc/pglogrepl"
 
-	"pg-nats-bridge/internal/publish"
+	"github.com/stephenc-ori/pg-nats-bridge-go/internal/publish"
 )
 
 // relationCache maps relation OID to the latest Relation message seen on the

@@ -16,9 +16,9 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
-	"pg-nats-bridge/internal/config"
-	"pg-nats-bridge/internal/frontier"
-	"pg-nats-bridge/internal/metrics"
+	"github.com/stephenc-ori/pg-nats-bridge-go/internal/config"
+	"github.com/stephenc-ori/pg-nats-bridge-go/internal/frontier"
+	"github.com/stephenc-ori/pg-nats-bridge-go/internal/metrics"
 )
 
 // Publisher owns the NATS connection and the publish window.
