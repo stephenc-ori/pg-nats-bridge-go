@@ -1,0 +1,98 @@
+image:
+  repository: pg-nats-bridge
+  tag: ""
+  pullPolicy: IfNotPresent
+
+imagePullSecrets: []
+nameOverride: ""
+fullnameOverride: ""
+
+# Only one replica may run: each replication slot has exactly one consumer,
+# so scaling this beyond 1 causes the extra pods to fight for the slot.
+replicaCount: 1
+
+serviceAccount:
+  create: true
+  annotations: {}
+  name: ""
+
+podAnnotations: {}
+podLabels: {}
+
+podSecurityContext:
+  runAsNonRoot: true
+  fsGroup: 65532
+
+securityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop: ["ALL"]
+
+resources:
+  requests:
+    cpu: 100m
+    memory: 64Mi
+  limits:
+    memory: 256Mi
+
+nodeSelector: {}
+tolerations: []
+affinity: {}
+
+httpPort: 8080
+
+service:
+  type: ClusterIP
+  port: 8080
+
+probes:
+  liveness:
+    path: /healthz
+    initialDelaySeconds: 5
+    periodSeconds: 10
+  readiness:
+    path: /readyz
+    initialDelaySeconds: 5
+    periodSeconds: 10
+
+metrics:
+  serviceMonitor:
+    enabled: false
+    interval: 30s
+    labels: {}
+
+# Rendered into config.yaml and mounted read-only; secrets referenced below
+# are NOT put here — set them under `secrets`.
+config:
+  postgres:
+    slot: pg_nats_bridge
+    create_slot: true
+    publication: app_events
+  nats:
+    urls: ["nats://nats:4222"]
+    subject_prefix: pgcdc
+    stream: PGCDC
+    verify_stream: true
+    create_stream: false
+    publish_window: 512
+    msg_id_dedupe: true
+  emit_truncate: true
+  status_interval: 5s
+  shutdown_timeout: 10s
+  log:
+    level: info
+    format: json
+
+# Secret values, templated as PGNB_* env vars (env always wins over the
+# config file). Leave a value empty to omit that env var.
+# Either set these directly (fine for non-prod / already-in-a-Secret-managed
+# values file) or set existingSecret to reference a Secret you manage
+# out-of-band with the same keys.
+secrets:
+  existingSecret: ""
+  postgresDSN: ""
+  natsUsername: ""
+  natsPassword: ""
+
+extraEnv: []

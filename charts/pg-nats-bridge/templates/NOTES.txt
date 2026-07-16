@@ -1,0 +1,15 @@
+pg-nats-bridge deployed as {{ include "pg-nats-bridge.fullname" . }}.
+
+{{- if not .Values.secrets.existingSecret }}
+{{- if not .Values.secrets.postgresDSN }}
+
+WARNING: secrets.postgresDSN is empty and secrets.existingSecret is unset —
+the bridge has no PGNB_POSTGRES_DSN and will fail to start. Set one of them.
+{{- end }}
+{{- end }}
+
+Check status:
+  kubectl --namespace {{ .Release.Namespace }} port-forward svc/{{ include "pg-nats-bridge.fullname" . }} 8080:{{ .Values.service.port }}
+  curl localhost:8080/healthz
+  curl localhost:8080/readyz
+  curl localhost:8080/metrics

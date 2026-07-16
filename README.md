@@ -230,3 +230,7 @@ Layout: `internal/frontier` (the pure ack/LSN invariant, fully unit-tested),
 checks), `internal/publish` (JetStream publisher with bounded async window),
 `internal/config`, `internal/metrics`, `internal/bridge` (wiring, also used
 by the integration tests to run the bridge in-process).
+
+## License
+
+Apache License 2.0 — see [LICENSE](LICENSE).
