@@ -33,12 +33,21 @@ One JSON message per row change, on subject `{prefix}.{schema}.{table}`
 - `key` maps each key column (primary key / replica identity) to its
   **text-form** wire value. No rich type decoding — this is deliberate; the
   key is only for re-reading the row. A SQL NULL key column appears as JSON
-  `null`. Tables with no usable key columns get `"key": null` (and a metric
-  increment). `truncate` always has `"key": null`.
+  `null`. Update/delete events get `"key": null` (plus a
+  `..._events_without_key_total` increment) when no usable key exists: the
+  table has no key columns, or a replica-identity column's value was an
+  unchanged TOASTed value that PostgreSQL did not send — a partial key would
+  point at the wrong row, so the bridge refuses to guess. `truncate` always
+  has `"key": null`.
 - `lsn` and `commit_ts` are the commit position and timestamp of the
   transaction; `xid` its transaction ID.
 - Header `Nats-Msg-Id: {lsn}-{schema}-{table}-{n}` (n = index within the
   transaction) lets JetStream's dedupe window suppress redelivery duplicates.
+- Schema/table names containing characters that are invalid in a NATS
+  subject token (`.`, `*`, `>`, `%`, whitespace — think quoted identifiers
+  like `"order items"`) are percent-encoded **in the subject only**
+  (`pgcdc.public.order%20items`); the JSON payload always carries the exact
+  names. Preflight logs a warning for every such table.
 
 ### Delivery semantics
 
@@ -120,8 +129,10 @@ On startup the bridge:
    any table whose replica identity yields no key columns;
 2. creates the replication slot only if absent and `create_slot: true`
    (never drops slots);
-3. verifies the JetStream stream exists and covers `{prefix}.>` (or creates
-   a file-storage default if `create_stream: true` — dev convenience only);
+3. verifies the JetStream stream exists and that its subject filters cover
+   the real subject of **every published table** (or creates a file-storage
+   default covering `{prefix}.>` if `create_stream: true` — dev convenience
+   only);
 4. starts streaming from the slot's `confirmed_flush_lsn`.
 
 **Single instance.** Run exactly one bridge per slot. The slot itself is

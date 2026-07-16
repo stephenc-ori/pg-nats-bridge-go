@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"pg-nats-bridge/internal/metrics"
+	"pg-nats-bridge/internal/publish"
 )
 
 // Preflight validates the PostgreSQL side before streaming starts, over a
@@ -23,9 +24,11 @@ import (
 // It also reports whether the replication slot exists and, if so, its
 // confirmed_flush_lsn.
 type PreflightResult struct {
-	SlotExists    bool
-	ConfirmedLSN  string
-	PublishedRels int
+	SlotExists   bool
+	ConfirmedLSN string
+	// Tables the publication covers, used to verify the JetStream stream's
+	// subject space against the real subjects the bridge will publish.
+	Tables []publish.Table
 }
 
 func Preflight(ctx context.Context, dsn, publication, slot string, log *slog.Logger) (PreflightResult, error) {
@@ -49,21 +52,28 @@ func Preflight(ctx context.Context, dsn, publication, slot string, log *slog.Log
 	if err != nil {
 		return res, fmt.Errorf("list tables of publication %q: %w", publication, err)
 	}
-	var tables []string
+	var tableNames []string
 	for rows.Next() {
 		var s, t string
 		if err := rows.Scan(&s, &t); err != nil {
 			return res, fmt.Errorf("scan publication tables: %w", err)
 		}
-		tables = append(tables, s+"."+t)
+		res.Tables = append(res.Tables, publish.Table{Schema: s, Name: t})
+		tableNames = append(tableNames, s+"."+t)
 	}
 	if rows.Err() != nil {
 		return res, fmt.Errorf("list tables of publication %q: %w", publication, rows.Err())
 	}
-	res.PublishedRels = len(tables)
-	log.Info("publication verified", "publication", publication, "tables", tables)
-	if len(tables) == 0 {
+	log.Info("publication verified", "publication", publication, "tables", tableNames)
+	if len(res.Tables) == 0 {
 		log.Warn("publication covers no tables", "publication", publication)
+	}
+	for _, t := range res.Tables {
+		if publish.SubjectToken(t.Schema) != t.Schema || publish.SubjectToken(t.Name) != t.Name {
+			log.Warn("table name contains characters invalid in a NATS subject token; its subject will be percent-encoded",
+				"table", t.Schema+"."+t.Name,
+				"subject_tokens", publish.SubjectToken(t.Schema)+"."+publish.SubjectToken(t.Name))
+		}
 	}
 
 	// Published tables whose replica identity yields no key columns: replica

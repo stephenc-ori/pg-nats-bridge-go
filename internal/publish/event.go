@@ -2,6 +2,7 @@ package publish
 
 import (
 	"fmt"
+	"strings"
 	"time"
 )
 
@@ -24,9 +25,36 @@ type Event struct {
 	TxnIndex int `json:"-"`
 }
 
-// Subject returns the JetStream subject for the event under prefix.
+// Subject returns the JetStream subject for the event under prefix. Schema
+// and table names are token-encoded so that PostgreSQL identifiers that are
+// invalid inside a NATS subject token (quoted names containing '.', spaces,
+// wildcards, ...) can never produce an unpublishable subject — an
+// unpublishable event would wedge the pipeline forever. The event payload
+// always carries the exact names.
 func (e *Event) Subject(prefix string) string {
-	return fmt.Sprintf("%s.%s.%s", prefix, e.Schema, e.Table)
+	return fmt.Sprintf("%s.%s.%s", prefix, SubjectToken(e.Schema), SubjectToken(e.Table))
+}
+
+// subjectUnsafe are the bytes that cannot appear in a NATS subject token
+// (token separator, wildcards, whitespace) plus '%', our escape character.
+const subjectUnsafe = ".*>% \t\r\n"
+
+// SubjectToken percent-encodes any byte of s that is invalid in a NATS
+// subject token. The encoding is deterministic and collision-free, so
+// distinct table names always map to distinct subjects.
+func SubjectToken(s string) string {
+	if !strings.ContainsAny(s, subjectUnsafe) {
+		return s
+	}
+	var b strings.Builder
+	for i := 0; i < len(s); i++ {
+		if strings.IndexByte(subjectUnsafe, s[i]) >= 0 {
+			fmt.Fprintf(&b, "%%%02X", s[i])
+		} else {
+			b.WriteByte(s[i])
+		}
+	}
+	return b.String()
 }
 
 // MsgID returns the deduplication ID: {lsn}-{schema}-{table}-{n}. It is

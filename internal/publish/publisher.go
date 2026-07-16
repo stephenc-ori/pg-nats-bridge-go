@@ -45,9 +45,17 @@ type Publisher struct {
 	lifeStop context.CancelFunc
 }
 
+// Table identifies one published relation, used to verify the target stream
+// actually covers the subjects the bridge will publish to.
+type Table struct {
+	Schema string
+	Name   string
+}
+
 // Connect dials NATS, sets up JetStream, and optionally verifies or creates
-// the target stream.
-func Connect(ctx context.Context, cfg *config.Config, tracker *frontier.Tracker, m *metrics.Metrics, log *slog.Logger) (*Publisher, error) {
+// the target stream. tables is the list of relations the publication covers
+// (from preflight); stream verification checks the real subject of each.
+func Connect(ctx context.Context, cfg *config.Config, tables []Table, tracker *frontier.Tracker, m *metrics.Metrics, log *slog.Logger) (*Publisher, error) {
 	opts := []nats.Option{
 		nats.Name("pg-nats-bridge"),
 		nats.MaxReconnects(-1),
@@ -87,13 +95,22 @@ func Connect(ctx context.Context, cfg *config.Config, tracker *frontier.Tracker,
 	if err != nil {
 		return nil, fmt.Errorf("connect to nats: %w", err)
 	}
-	js, err := jetstream.New(nc)
+	// The async-pending cap must not be smaller than our publish window,
+	// otherwise first-attempt publishes stall/fail once the client default
+	// (4000) is exceeded and events leave the wire out of order in normal
+	// operation. The ack timeout turns a silently lost ack (no disconnect,
+	// no 503) into an error the retry path handles — without it a lost ack
+	// leaks a window slot and stalls the frontier forever.
+	js, err := jetstream.New(nc,
+		jetstream.WithPublishAsyncMaxPending(n.PublishWindow),
+		jetstream.WithPublishAsyncTimeout(30*time.Second),
+	)
 	if err != nil {
 		nc.Close()
 		return nil, fmt.Errorf("init jetstream: %w", err)
 	}
 
-	if err := ensureStream(ctx, js, cfg, log); err != nil {
+	if err := ensureStream(ctx, js, cfg, tables, log); err != nil {
 		nc.Close()
 		return nil, err
 	}
@@ -117,7 +134,7 @@ func Connect(ctx context.Context, cfg *config.Config, tracker *frontier.Tracker,
 }
 
 // ensureStream verifies (default) or creates the target stream.
-func ensureStream(ctx context.Context, js jetstream.JetStream, cfg *config.Config, log *slog.Logger) error {
+func ensureStream(ctx context.Context, js jetstream.JetStream, cfg *config.Config, tables []Table, log *slog.Logger) error {
 	n := cfg.NATS
 	if !cfg.VerifyStream() && !n.CreateStream {
 		return nil
@@ -126,9 +143,9 @@ func ensureStream(ctx context.Context, js jetstream.JetStream, cfg *config.Confi
 	switch {
 	case err == nil:
 		subjects := s.CachedInfo().Config.Subjects
-		if !subjectsCover(subjects, n.SubjectPrefix) {
-			return fmt.Errorf("stream %q subjects %v do not cover subject prefix %q (expected e.g. %q)",
-				n.Stream, subjects, n.SubjectPrefix, n.SubjectPrefix+".>")
+		if err := subjectsCover(subjects, n.SubjectPrefix, tables); err != nil {
+			return fmt.Errorf("stream %q does not cover the bridge's subjects: %w (stream subjects: %v)",
+				n.Stream, err, subjects)
 		}
 		log.Info("stream verified", "stream", n.Stream, "subjects", subjects)
 		return nil
@@ -152,16 +169,35 @@ func ensureStream(ctx context.Context, js jetstream.JetStream, cfg *config.Confi
 	}
 }
 
-// subjectsCover reports whether any of the stream's subject filters matches
-// events published under prefix (checked against a representative subject).
-func subjectsCover(patterns []string, prefix string) bool {
-	sample := strings.Split(prefix+".someschema.sometable", ".")
-	for _, p := range patterns {
-		if tokensMatch(strings.Split(p, "."), sample) {
-			return true
+// subjectsCover verifies the stream's subject filters against the REAL
+// subject of every published table, so a stream scoped like
+// "{prefix}.public.*" passes when all published tables live in public, and a
+// stream that misses a published table fails fast at startup instead of
+// wedging on the first change to it. With no published tables, it falls back
+// to a representative subject under the prefix.
+func subjectsCover(patterns []string, prefix string, tables []Table) error {
+	matches := func(subject string) bool {
+		toks := strings.Split(subject, ".")
+		for _, p := range patterns {
+			if tokensMatch(strings.Split(p, "."), toks) {
+				return true
+			}
+		}
+		return false
+	}
+	if len(tables) == 0 {
+		if !matches(prefix + ".someschema.sometable") {
+			return fmt.Errorf("no subject filter covers %q", prefix+".>")
+		}
+		return nil
+	}
+	for _, t := range tables {
+		ev := Event{Schema: t.Schema, Table: t.Name}
+		if subj := ev.Subject(prefix); !matches(subj) {
+			return fmt.Errorf("no subject filter matches %q (table %s.%s)", subj, t.Schema, t.Name)
 		}
 	}
-	return false
+	return nil
 }
 
 func tokensMatch(pattern, subject []string) bool {

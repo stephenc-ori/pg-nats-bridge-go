@@ -41,7 +41,7 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	// resume LSN once streaming starts.
 	tracker := frontier.New(0)
 
-	pub, err := publish.Connect(ctx, &cfg, tracker, m, log)
+	pub, err := publish.Connect(ctx, &cfg, pre.Tables, tracker, m, log)
 	if err != nil {
 		return err
 	}

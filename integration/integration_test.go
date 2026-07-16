@@ -14,10 +14,13 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"strconv"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	dockercontainer "github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/api/types/network"
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/testcontainers/testcontainers-go"
@@ -30,6 +33,7 @@ import (
 type env struct {
 	pgDSN   string
 	natsURL string
+	natsC   testcontainers.Container
 }
 
 func startContainers(t *testing.T) env {
@@ -56,11 +60,20 @@ func startContainers(t *testing.T) env {
 	}
 	testcontainers.CleanupContainer(t, pg)
 
+	// NATS gets an explicitly bound host port: a container stop/start (the
+	// outage test) must come back on the SAME address, which random port
+	// mapping does not guarantee.
+	natsHostPort := freeTCPPort(t)
 	natsReq := testcontainers.ContainerRequest{
 		Image:        "nats:2.11-alpine",
 		ExposedPorts: []string{"4222/tcp"},
 		Cmd:          []string{"-js"},
 		WaitingFor:   wait.ForLog("Server is ready").WithStartupTimeout(time.Minute),
+		HostConfigModifier: func(hc *dockercontainer.HostConfig) {
+			hc.PortBindings = network.PortMap{
+				network.MustParsePort("4222/tcp"): []network.PortBinding{{HostPort: strconv.Itoa(natsHostPort)}},
+			}
+		},
 	}
 	nc, err := testcontainers.GenericContainer(ctx, testcontainers.GenericContainerRequest{
 		ContainerRequest: natsReq, Started: true,
@@ -90,6 +103,7 @@ func startContainers(t *testing.T) env {
 	return env{
 		pgDSN:   fmt.Sprintf("postgres://bridge:secret@%s:%s/app", pgHost, pgPort.Port()),
 		natsURL: fmt.Sprintf("nats://%s:%s", natsHost, natsPort.Port()),
+		natsC:   nc,
 	}
 }
 
@@ -102,6 +116,17 @@ func freePort(t *testing.T) string {
 	addr := ln.Addr().String()
 	ln.Close()
 	return addr
+}
+
+func freeTCPPort(t *testing.T) int {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := ln.Addr().(*net.TCPAddr).Port
+	ln.Close()
+	return port
 }
 
 func bridgeConfig(e env, httpAddr string) config.Config {
@@ -363,4 +388,89 @@ func TestBridgeEndToEnd(t *testing.T) {
 	}
 
 	stop2()
+}
+
+// TestNATSOutageStallsFrontier exercises the core invariant under failure:
+// with NATS down, confirmed_flush_lsn must NOT advance past unpublished
+// events (the slot intentionally retains WAL), and once NATS returns every
+// event must be delivered.
+func TestNATSOutageStallsFrontier(t *testing.T) {
+	e := startContainers(t)
+	ctx := context.Background()
+
+	conn, err := pgx.Connect(ctx, e.pgDSN)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(ctx)
+	mustExec(t, conn, `CREATE TABLE public.orders (id bigint PRIMARY KEY, customer text, total numeric)`)
+	mustExec(t, conn, `CREATE PUBLICATION app_events FOR TABLE public.orders`)
+
+	cfg := bridgeConfig(e, freePort(t))
+	stop := runBridge(t, cfg)
+	defer stop()
+
+	mustExec(t, conn, `INSERT INTO public.orders VALUES (1, 'alice', 10.00)`)
+	collectEvents(t, e.natsURL, 1, 30*time.Second)
+
+	// Take NATS down, then commit changes the bridge cannot publish.
+	if err := e.natsC.Stop(ctx, nil); err != nil {
+		t.Fatalf("stop nats: %v", err)
+	}
+	mustExec(t, conn, `INSERT INTO public.orders VALUES (2, 'bob', 20.00)`)
+	mustExec(t, conn, `INSERT INTO public.orders VALUES (3, 'carol', 30.00)`)
+	var walAfterInserts string
+	if err := conn.QueryRow(ctx, `SELECT pg_current_wal_lsn()::text`).Scan(&walAfterInserts); err != nil {
+		t.Fatal(err)
+	}
+
+	// Give the bridge several status intervals; the frontier must stay
+	// below the WAL position of the unpublishable transactions.
+	time.Sleep(3 * time.Second)
+	var flushed string
+	var stalled bool
+	err = conn.QueryRow(ctx, `
+		SELECT confirmed_flush_lsn::text, confirmed_flush_lsn < $1::pg_lsn
+		FROM pg_replication_slots WHERE slot_name = 'pg_nats_bridge'`, walAfterInserts).Scan(&flushed, &stalled)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !stalled {
+		t.Fatalf("confirmed_flush_lsn %s advanced past unacked events (wal after inserts %s)", flushed, walAfterInserts)
+	}
+
+	// Bring NATS back (same container, same mapped port): everything must
+	// arrive and the frontier must catch up past the outage transactions.
+	if err := e.natsC.Start(ctx); err != nil {
+		t.Fatalf("restart nats: %v", err)
+	}
+	events := collectEvents(t, e.natsURL, 3, 60*time.Second)
+	ids := map[string]bool{}
+	for _, ev := range events {
+		if ev.Op == "insert" {
+			ids[keyID(ev)] = true
+		}
+	}
+	for _, id := range []string{"1", "2", "3"} {
+		if !ids[id] {
+			t.Fatalf("insert id=%s lost across the outage; got %+v", id, events)
+		}
+	}
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		var caughtUp bool
+		err = conn.QueryRow(ctx, `
+			SELECT confirmed_flush_lsn >= $1::pg_lsn
+			FROM pg_replication_slots WHERE slot_name = 'pg_nats_bridge'`, walAfterInserts).Scan(&caughtUp)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if caughtUp {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("confirmed_flush_lsn did not catch up after NATS recovery")
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
 }

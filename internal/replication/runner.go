@@ -306,8 +306,11 @@ func (r *Runner) handleWALData(ctx context.Context, walData []byte, rels relatio
 
 	case *pglogrepl.CommitMessage:
 		// The transaction boundary enters the tracker queue; the frontier
-		// reaches this commit LSN only once every event before it is acked.
-		r.tracker.EndTxn(uint64(m.CommitLSN))
+		// reaches this LSN only once every event before it is acked. We
+		// confirm TransactionEndLSN (end of the commit record), not
+		// CommitLSN: confirming the start of the commit record makes the
+		// server replay the whole transaction on every restart.
+		r.tracker.EndTxn(uint64(m.TransactionEndLSN))
 		return nil, nil
 
 	case *pglogrepl.InsertMessage, *pglogrepl.UpdateMessage, *pglogrepl.DeleteMessage, *pglogrepl.TruncateMessage:
@@ -325,9 +328,10 @@ func (r *Runner) handleWALData(ctx context.Context, walData []byte, rels relatio
 		}
 		for _, ev := range events {
 			// Track before publish: from this moment the frontier cannot
-			// pass this event until JetStream acks it.
+			// pass this event until JetStream acks it. (The inflight gauge
+			// has a single writer — the publisher — to avoid two racing
+			// definitions of "in flight".)
 			seq := r.tracker.Track()
-			r.m.Inflight.Set(float64(r.tracker.Pending()))
 			if err := r.pub.Publish(ctx, ev, seq, waitTick, onTick); err != nil {
 				return txn, fmt.Errorf("publish event: %w", err)
 			}
@@ -348,9 +352,19 @@ func (r *Runner) shutdown(conn *pgconn.PgConn) {
 		// redeliver them on next start. At-least-once, nothing lost.
 		r.log.Warn("shutdown drain incomplete", "error", err)
 	}
-	if err := r.sendStatus(conn); err != nil {
-		r.log.Warn("final standby status failed", "error", err)
-	} else {
-		r.log.Info("final standby status sent", "frontier", pglogrepl.LSN(r.tracker.Frontier()).String())
+	// The final status is best-effort: the frontier was reported on every
+	// status tick, so at worst a restart redelivers a little. Bound the
+	// socket write so a hung PostgreSQL peer cannot block shutdown forever.
+	sent := make(chan error, 1)
+	go func() { sent <- r.sendStatus(conn) }()
+	select {
+	case err := <-sent:
+		if err != nil {
+			r.log.Warn("final standby status failed", "error", err)
+		} else {
+			r.log.Info("final standby status sent", "frontier", pglogrepl.LSN(r.tracker.Frontier()).String())
+		}
+	case <-time.After(5 * time.Second):
+		r.log.Warn("final standby status timed out")
 	}
 }

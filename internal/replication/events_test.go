@@ -151,6 +151,48 @@ func TestUpdateUnchangedToastKeyFallsBackToOldTuple(t *testing.T) {
 	}
 }
 
+func TestUpdateUnchangedToastKeyWithNoOldTupleDegradesToNullKey(t *testing.T) {
+	// REPLICA IDENTITY USING INDEX on a TOASTable column, update that does
+	// not touch the identity: pgoutput sends NO old tuple and marks the
+	// identity column 'u'. A partial key would silently point consumers at
+	// the wrong row, so the key degrades to null and is counted.
+	rel := ordersRelation()
+	rel.Columns[0].Flags = 0
+	rel.Columns[1].Flags = 1 // identity = customer (text, TOASTable)
+	ev, withoutKey := oneEvent(t, &pglogrepl.UpdateMessage{
+		RelationID:   ordersOID,
+		OldTupleType: pglogrepl.UpdateMessageTupleTypeNone,
+		OldTuple:     nil,
+		NewTuple:     tuple(textCol("7"), toastCol(), textCol("2.00")),
+	}, cacheWith(rel), testTxn())
+
+	if ev.Key != nil {
+		t.Fatalf("key = %v, want nil (unresolvable identity column)", ev.Key)
+	}
+	if withoutKey != 1 {
+		t.Fatalf("withoutKey = %d, want 1", withoutKey)
+	}
+}
+
+func TestInsertWithoutKeyIsNotCounted(t *testing.T) {
+	// Keyless inserts publish key=null but are not error-class events;
+	// only updates/deletes need a key to be useful.
+	rel := ordersRelation()
+	for _, c := range rel.Columns {
+		c.Flags = 0
+	}
+	ev, withoutKey := oneEvent(t, &pglogrepl.InsertMessage{
+		RelationID: ordersOID,
+		Tuple:      tuple(textCol("1"), textCol("x"), textCol("0")),
+	}, cacheWith(rel), testTxn())
+	if ev.Key != nil {
+		t.Fatalf("key = %v, want nil", ev.Key)
+	}
+	if withoutKey != 0 {
+		t.Fatalf("withoutKey = %d, want 0 for insert", withoutKey)
+	}
+}
+
 func TestDeleteKeyFromOldTuple(t *testing.T) {
 	// REPLICA IDENTITY DEFAULT: delete carries a 'K' tuple holding exactly
 	// the primary key (non-key columns are null).

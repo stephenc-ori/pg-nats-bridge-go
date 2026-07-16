@@ -36,15 +36,22 @@ func (t *txnState) stamp(ev *publish.Event) *publish.Event {
 // extractKey builds the key map from the relation's key-flagged columns.
 // Values are taken from tuple; for unchanged-TOAST columns ('u') fallback
 // (the old/key tuple of an update, may be nil) is consulted. Returns
-// (nil, false) when the relation has no key-flagged columns at all — the
-// caller publishes key=null and counts it, never crashes.
+// (nil, false) when the relation has no key-flagged columns at all, OR when
+// any key column's value is unavailable (unchanged TOAST with no old tuple):
+// a partial key indistinguishable from SQL NULL would silently point
+// consumers at the wrong row, so the whole key degrades to null and is
+// counted — never crashes, never lies.
 func extractKey(rel *pglogrepl.RelationMessage, tuple *pglogrepl.TupleData, fallback *pglogrepl.TupleData) (map[string]*string, bool) {
 	key := make(map[string]*string)
 	for i, col := range rel.Columns {
 		if col.Flags&1 == 0 {
 			continue
 		}
-		key[col.Name] = columnText(tuple, fallback, i)
+		v, ok := columnText(tuple, fallback, i)
+		if !ok {
+			return nil, false
+		}
+		key[col.Name] = v
 	}
 	if len(key) == 0 {
 		return nil, false
@@ -52,22 +59,25 @@ func extractKey(rel *pglogrepl.RelationMessage, tuple *pglogrepl.TupleData, fall
 	return key, true
 }
 
-// columnText returns the text-form value of column i, or nil for SQL NULL /
-// unavailable. This is deliberately the raw wire text — no type decoding.
-func columnText(tuple *pglogrepl.TupleData, fallback *pglogrepl.TupleData, i int) *string {
+// columnText returns the text-form value of column i (nil meaning SQL NULL)
+// and whether the value could be resolved at all. This is deliberately the
+// raw wire text — no type decoding.
+func columnText(tuple *pglogrepl.TupleData, fallback *pglogrepl.TupleData, i int) (*string, bool) {
 	v := tupleColumn(tuple, i)
 	if v != nil && v.DataType == pglogrepl.TupleDataTypeToast {
 		v = tupleColumn(fallback, i)
 	}
 	if v == nil {
-		return nil
+		return nil, false
 	}
 	switch v.DataType {
 	case pglogrepl.TupleDataTypeText, pglogrepl.TupleDataTypeBinary:
 		s := string(v.Data)
-		return &s
-	default: // null or unchanged TOAST with no fallback
-		return nil
+		return &s, true
+	case pglogrepl.TupleDataTypeNull:
+		return nil, true
+	default: // unchanged TOAST even in the fallback tuple
+		return nil, false
 	}
 }
 
@@ -122,11 +132,10 @@ func eventsForMessage(msg pglogrepl.Message, rels relationCache, txn *txnState, 
 		if err != nil {
 			return nil, 0, err
 		}
-		ev, hasKey := buildDML("insert", r, m.Tuple, nil, txn)
-		if !hasKey {
-			withoutKey++
-		}
-		return []*publish.Event{ev}, withoutKey, nil
+		// A keyless insert still publishes key=null but is not an
+		// error-class event: only updates/deletes need a key to be useful.
+		ev, _ := buildDML("insert", r, m.Tuple, nil, txn)
+		return []*publish.Event{ev}, 0, nil
 
 	case *pglogrepl.UpdateMessage:
 		r, err := rel(m.RelationID)

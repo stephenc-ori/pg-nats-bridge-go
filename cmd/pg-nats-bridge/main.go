@@ -30,6 +30,12 @@ func main() {
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
+	go func() {
+		// After the first signal starts the graceful path, restore default
+		// signal handling so a second SIGTERM/SIGINT terminates immediately.
+		<-ctx.Done()
+		stop()
+	}()
 
 	if err := bridge.Run(ctx, cfg, log); err != nil {
 		log.Error("bridge exited with error", "error", err)
